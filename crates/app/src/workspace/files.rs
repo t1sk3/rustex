@@ -275,8 +275,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Closes deleted documents, except those with changes: saving them
-    /// creates the file again.
+    /// Closes deleted documents, except those with changes: when the user
+    /// saves them, that creates the file again.
     pub(super) fn forget_deleted(
         &mut self,
         path: &Path,
@@ -288,6 +288,11 @@ impl Workspace {
         };
         let active = self.active_document().cloned();
         for open in &self.tabs.documents {
+            open.document.update(cx, |document, _| {
+                if document.path().is_some_and(|it| it.starts_with(path)) {
+                    document.mark_deleted();
+                }
+            });
             let document = open.document.read(cx);
             if let (true, Some(path)) = (is_gone(document), document.path()) {
                 for server in self.servers.values().flatten() {

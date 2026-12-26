@@ -214,7 +214,7 @@ mod system {
         let Some(fd) = ruleset(places, kept) else {
             return (command, Strength::None);
         };
-        // The one unsafe block of Ream: `pre_exec` runs between fork and
+        // `pre_exec` runs between fork and
         // exec, where only system calls that allocate nothing are safe, and
         // these two are such calls. Landlock has to be applied in the child,
         // as it cannot be lifted again.

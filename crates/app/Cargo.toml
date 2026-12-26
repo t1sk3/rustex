@@ -40,6 +40,10 @@ tree-sitter-typst.workspace = true
 url.workspace = true
 zip.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows-sys.workspace = true
+
 [build-dependencies]
 embed-resource.workspace = true
 

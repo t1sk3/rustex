@@ -483,6 +483,12 @@ impl Preview {
         });
     }
 
+    /// The page with the mark of the last jump, from 0.
+    #[cfg(test)]
+    pub fn marker_page(&self) -> Option<usize> {
+        self.marker.as_ref().map(|it| it.page)
+    }
+
     /// Resolves after the build that runs or is about to start. Fails if the
     /// preview is closed before.
     pub fn next_build(&mut self) -> oneshot::Receiver<()> {
@@ -493,6 +499,13 @@ impl Preview {
 
     pub fn page_count(&self) -> usize {
         self.pages.len()
+    }
+
+    /// Makes the next build run LaTeX even if no file changed.
+    pub fn must_run(&self) {
+        if let Compiler::Latex(builder) = &self.compiler {
+            builder.must_run();
+        }
     }
 
     /// Compiles in the background with the unsaved text of `open` files. A

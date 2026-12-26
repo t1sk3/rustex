@@ -3750,6 +3750,14 @@ msgid "Leave"
 msgstr "Verlaten"
 
 #: crates/app/src/workspace/sharing.rs
+msgid "{name} is here"
+msgstr "{name} is hier"
+
+#: crates/app/src/workspace/sharing.rs
+msgid "{name} is in {file}. Click to go there."
+msgstr "{name} is in {file}. Klik om erheen te gaan."
+
+#: crates/app/src/workspace/sharing.rs
 msgid "Go there"
 msgstr "Ga erheen"
 
@@ -4132,6 +4140,11 @@ msgstr "Niet opgemaakt: {error}"
 #: crates/app/src/workspace.rs
 msgid "Built. Ream also does this by itself while you type."
 msgstr "Gebouwd. Ream doet dit ook zelf terwijl je typt."
+
+#: crates/app/src/workspace.rs
+#, ream-format
+msgid "Not saved: {name} was deleted. Save it to keep it."
+msgstr "Niet opgeslagen: {name} is verwijderd. Sla het op om het te houden."
 
 #: crates/app/src/workspace.rs
 #, ream-format

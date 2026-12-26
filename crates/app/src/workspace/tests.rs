@@ -2,7 +2,8 @@ use std::fs;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::{
-    AnyWindowHandle, TestAppContext, VisualTestContext, base::Root, size, test::TestWindowExt as _,
+    AnyWindowHandle, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+    TestAppContext, VisualTestContext, base::Root, size, test::TestWindowExt as _,
 };
 
 use super::*;
@@ -443,6 +444,29 @@ fn deleting_keeps_documents_with_changes(cx: &mut TestAppContext) {
             this.forget_deleted(&folder.join(name), window, cx);
         }
     });
+    assert_eq!(fixture.tabs(cx), ["b.txt"]);
+    fixture.press(key!("s"), cx);
+    assert_eq!(fixture.disk("b.txt"), "xb");
+}
+
+/// In a session everything is saved a second after typing. That must not
+/// bring back what someone deleted in that second.
+#[gpui_kit::test]
+fn saving_by_itself_does_not_bring_back_deleted_files(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.txt", "a"), ("b.txt", "b")], cx);
+    let folder = fixture.folder.path().canonicalize().unwrap();
+    fixture.open("b.txt", cx);
+    let session = share(&fixture, cx);
+    fixture.type_text("x", cx);
+    let id = session.read_with(cx, |it, _| it.project().id_of(&folder.join("b.txt")));
+    deliver(&fixture, &session, Message::Removed { id: id.unwrap() }, cx);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    fixture.update(cx, |this, _, cx| this.scan_folder(cx));
+    assert!(!folder.join("b.txt").exists());
+    let id = session.read_with(cx, |it, _| it.project().id_of(&folder.join("b.txt")));
+    assert_eq!(id, None);
+    // The text is still there, and saving it is up to the user.
     assert_eq!(fixture.tabs(cx), ["b.txt"]);
     fixture.press(key!("s"), cx);
     assert_eq!(fixture.disk("b.txt"), "xb");
@@ -1093,6 +1117,61 @@ fn following_leads_to_the_caret_of_someone_else(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn circles_lead_to_the_others(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.txt", "one"), ("parts/b.txt", "one two")], cx);
+    fixture.open("a.txt", cx);
+    let session = share(&fixture, cx);
+    let about = |cx: &mut TestAppContext| {
+        session.read_with(cx, |it, _| {
+            let guest = it.people().iter().find(|it| it.id == 1).unwrap();
+            sharing::whereabouts(guest, it).to_string()
+        })
+    };
+    let here = |cx: &mut TestAppContext| {
+        fixture.workspace.read_with(cx, |this, cx| {
+            let document = this.active_document().unwrap().read(cx);
+            (document.title(), document.editor.read(cx).caret(cx).0)
+        })
+    };
+    let click = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("face", 1u64), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Nobody knows where they are yet.
+    assert_eq!(about(cx), "Guest is here");
+    click(cx);
+    assert_eq!(here(cx), ("a.txt".into(), 0));
+
+    let caret = session.read_with(cx, |it, _| {
+        let project = it.project();
+        let path = project.root().join("parts").join("b.txt");
+        let file = project.id_of(&path).unwrap();
+        let anchor = project.text(file).unwrap().anchor(3).unwrap();
+        let place = ream_collab::Place {
+            file,
+            head: anchor.clone(),
+            anchor,
+        };
+        Caret {
+            person: 1,
+            place: Some(place),
+        }
+    });
+    deliver(&fixture, &session, Message::Caret(caret), cx);
+    let file = Path::new("parts").join("b.txt");
+    let expected = format!("Guest is in {}. Click to go there.", file.display());
+    assert_eq!(about(cx), expected);
+    click(cx);
+    assert_eq!(here(cx), ("b.txt".into(), 3));
+    let left = unreachable(&fixture, cx);
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+#[gpui_kit::test]
 fn people_in_a_session_can_talk(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.txt", "one")], cx);
     let session = share(&fixture, cx);
@@ -1561,6 +1640,81 @@ fn included_files_open_on_a_click(cx: &mut TestAppContext) {
     let (path, status) = follow("\\include{gone}", cx);
     assert!(path.unwrap().ends_with("main.tex"));
     assert!(status.contains("gone.tex"), "{status}");
+}
+
+/// Presses the left button on a line of the open document, from 1.
+fn click_line(fixture: &Fixture, line: usize, with_ctrl: bool, cx: &mut TestAppContext) {
+    let editor = fixture.workspace.read_with(cx, |this, cx| {
+        this.active_document().unwrap().read(cx).editor.clone()
+    });
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        let modifiers = if with_ctrl {
+            Modifiers::secondary_key(cx)
+        } else {
+            Modifiers::none()
+        };
+        let position = editor.read(cx).position_of_line(line, cx);
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+        ] {
+            window.dispatch_event(event, cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_click_with_ctrl_shows_the_place_in_the_preview(cx: &mut TestAppContext) {
+    let main = "= First\n#pagebreak()\n#include \"part.typ\"\n= Last";
+    let files = [
+        ("main.typ", main),
+        ("part.typ", "Inner\n#pagebreak()\nDeep"),
+    ];
+    let fixture = Fixture::new(&files, cx);
+    fixture.open("main.typ", cx);
+    fixture.finish_build(cx);
+    let marked = |cx: &mut TestAppContext| {
+        fixture.update(cx, |this, _, cx| {
+            let preview = this.active_preview(cx).unwrap();
+            preview.read(cx).marker_page()
+        })
+    };
+    let title = |cx: &mut TestAppContext| {
+        fixture.update(cx, |this, _, cx| {
+            this.active_document().unwrap().read(cx).title().to_string()
+        })
+    };
+    click_line(&fixture, 4, false, cx);
+    assert_eq!(marked(cx), None);
+    click_line(&fixture, 4, true, cx);
+    assert_eq!(marked(cx), Some(2));
+    // The caret goes along.
+    let caret = fixture.update(cx, |this, _, cx| {
+        let document = this.active_document().unwrap().read(cx);
+        document.editor.read(cx).caret(cx).1
+    });
+    assert_eq!(caret, 4);
+    // A line that includes a file still opens it, and from there the same
+    // preview shows the place.
+    click_line(&fixture, 3, true, cx);
+    assert_eq!(title(cx), "part.typ");
+    fixture.finish_build(cx);
+    click_line(&fixture, 1, true, cx);
+    assert_eq!(marked(cx), Some(1));
 }
 
 #[gpui_kit::test]

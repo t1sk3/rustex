@@ -140,6 +140,34 @@ fn tries_again_after_an_error() {
 
 #[test]
 #[ignore = "needs LaTeX"]
+fn builds_again_without_changes_only_when_asked() {
+    let folder = tempfile::tempdir().unwrap();
+    let main = folder.path().join("main.tex");
+    // Each run of LaTeX writes another number.
+    let text = "\\documentclass{article}\\begin{document}\\typeout{Run \\pdfuniformdeviate 1000000000}x\\end{document}";
+    std::fs::write(&main, text).unwrap();
+    let engines = engines().into_iter();
+    // Tectonic always runs.
+    for engine in engines.filter(|it| matches!(it, Engine::Latexmk(_))) {
+        let builder = Builder::new(folder.path(), &main).unwrap();
+        let run = || {
+            let output = builder.build(&engine, &Cancel::default()).unwrap();
+            let log = output.unwrap().log.unwrap();
+            let line = log.lines().find(|it| it.starts_with("Run ")).unwrap();
+            line.to_owned()
+        };
+        let first = run();
+        assert_eq!(run(), first);
+        builder.must_run();
+        let second = run();
+        assert_ne!(second, first);
+        // Once is enough.
+        assert_eq!(run(), second);
+    }
+}
+
+#[test]
+#[ignore = "needs LaTeX"]
 fn finds_the_program_that_packages_need() {
     for package in [
         "fontspec",

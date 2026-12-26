@@ -55,7 +55,7 @@ use crate::{
     settings::{
         Appearance, NewDocuments, Settings, apply_appearance, set_appearance, toggle_appearance,
     },
-    shared_editor::{Changed, DraggedFile, Dropped, Followed, PastedPicture, Pointed},
+    shared_editor::{Changed, DraggedFile, Dropped, Followed, Located, PastedPicture, Pointed},
     spelling::{self, Dictionary, Spelling},
     tools::{self, Tools, ToolsChanged},
     viewer::Kind,
@@ -213,7 +213,7 @@ struct Tabs {
 struct OpenDocument {
     document: Entity<Document>,
     autosave: Task<()>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// The window: a project folder, open documents and the preview.
@@ -418,6 +418,14 @@ impl Workspace {
                 move |this, _, Followed(line), window, cx| {
                     if let Some(document) = document.upgrade() {
                         this.follow_include(&document, line, window, cx);
+                    }
+                }
+            }),
+            cx.subscribe(&editor, {
+                let document = document.downgrade();
+                move |this, _, &Located(offset, line), cx| {
+                    if let Some(document) = document.upgrade() {
+                        this.show_place_in_preview(&document, (offset, line), cx);
                     }
                 }
             }),
@@ -1065,15 +1073,26 @@ impl Workspace {
     }
 
     fn show_in_preview(&mut self, cx: &mut Context<Self>) {
-        let (Some(document), Some(preview)) = (self.active_document(), self.active_preview(cx))
-        else {
+        let Some(document) = self.active_document().cloned() else {
             return;
         };
-        let document = document.read(cx);
-        let path = document.place();
-        let caret = document.editor.read(cx).caret(cx);
+        let caret = document.read(cx).editor.read(cx).caret(cx);
+        self.show_place_in_preview(&document, caret, cx);
+    }
+
+    /// `place` is an offset in the text of `document`, and its line from 1.
+    fn show_place_in_preview(
+        &mut self,
+        document: &Entity<Document>,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preview) = self.preview_of(document, cx) else {
+            return;
+        };
+        let path = document.read(cx).place();
         self.status = "".into();
-        preview.update(cx, |preview, cx| preview.show_text_at(path, caret, cx));
+        preview.update(cx, |preview, cx| preview.show_text_at(path, place, cx));
     }
 
     fn close_untouched_welcome(&mut self, cx: &App) {
@@ -1727,9 +1746,11 @@ impl Workspace {
         let Some(document) = self.active_document().cloned() else {
             return;
         };
-        let is_live = self
-            .active_preview(cx)
-            .is_some_and(|it| it.read(cx).is_live());
+        let preview = self.active_preview(cx);
+        if let Some(preview) = &preview {
+            preview.read(cx).must_run();
+        }
+        let is_live = preview.is_some_and(|it| it.read(cx).is_live());
         if document.read(cx).is_dirty() && !is_live {
             self.save(document, window, cx).detach();
         } else {
@@ -1766,7 +1787,15 @@ impl Workspace {
                 if !wanted || !state.is_dirty() || state.path().is_none() {
                     return;
                 }
-                if document.update(cx, |document, cx| document.conflicts_with_disk(cx)) {
+                if state.is_deleted() {
+                    let name = state.title();
+                    this.status = tr!(
+                        "Not saved: {name} was deleted. Save it to keep it.",
+                        name = name
+                    )
+                    .into();
+                    cx.notify();
+                } else if document.update(cx, |document, cx| document.conflicts_with_disk(cx)) {
                     let name = document.read(cx).title();
                     this.status = tr!(
                         "Not saved: another program changed {name}. Save it to decide.",
@@ -3136,6 +3165,7 @@ impl Workspace {
             .children(self.render_dictionary_offer(cx))
             .children(self.render_count(cx))
             .children(self.render_following(cx))
+            .children(self.render_faces(cx))
             .children(self.render_people(cx))
             .children(self.render_sealed(cx))
             .children(self.render_session_chat_button(cx))

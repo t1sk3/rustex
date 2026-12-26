@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Global, SharedString, Window,
+    App, Global, SharedString, Window, WindowAppearance,
     component::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry},
     px,
 };
@@ -246,7 +246,9 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.light_theme = light;
     theme.dark_theme = dark;
-    match cx.global::<Settings>().appearance {
+    let appearance = cx.global::<Settings>().appearance;
+    force_appearance(appearance, cx);
+    match appearance {
         Appearance::System => Theme::sync_system_appearance(Some(window), cx),
         Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
@@ -266,7 +268,72 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
         theme.mono_font_family = font;
     });
     window.refresh();
+    color_title_bar(window, cx);
+    // The other windows follow. This one does so again: when the system
+    // changes, gpui colours the bar as the system is, but only after this.
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            for window in cx.windows() {
+                window
+                    .update(cx, |_, window, cx| color_title_bar(window, cx))
+                    .ok();
+            }
+        });
+    })
+    .detach();
 }
+
+/// What the windows were told to look like, whatever the system says.
+#[derive(Default)]
+struct ForcedAppearance(Option<WindowAppearance>);
+
+impl Global for ForcedAppearance {}
+
+/// macOS draws the title bars, and has to know that Ream looks otherwise
+/// than the system. Elsewhere this does nothing.
+fn force_appearance(appearance: Appearance, cx: &mut App) {
+    let forced = match appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(WindowAppearance::Light),
+        Appearance::Dark => Some(WindowAppearance::Dark),
+    };
+    // Each change calls `apply_appearance` again.
+    if cx.default_global::<ForcedAppearance>().0 != forced {
+        cx.set_global(ForcedAppearance(forced));
+        cx.set_window_appearance(forced);
+    }
+}
+
+/// Windows draws the title bar, and gpui only tells it whether the system is
+/// dark, not whether Ream is.
+#[cfg(windows)]
+pub fn color_title_bar(window: &Window, cx: &App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let is_dark = i32::from(cx.theme().is_dark());
+    // The window is there for as long as `window` is borrowed, and Windows
+    // reads four bytes, the size of `is_dark`. Windows 10 before 2004 does
+    // not know this and refuses, which leaves the bar as it was.
+    #[allow(unsafe_code)]
+    unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as _,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const is_dark).cast(),
+            size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn color_title_bar(_: &Window, _: &App) {}
 
 pub const TEXT_SIZE: f32 = 13.;
 pub const TEXT_SIZES: RangeInclusive<f32> = 8.0..=40.;

@@ -10746,7 +10746,7 @@ dependencies = [
 
 [[package]]
 name = "ream"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -10763,6 +10763,7 @@ dependencies = [
  "image",
  "lsp-types",
  "notify",
+ "raw-window-handle",
  "ream-agents",
  "ream-collab",
  "ream-creators",
@@ -10782,12 +10783,13 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "zip 9.10.0",
 ]
 
 [[package]]
 name = "ream-agents"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
@@ -10803,7 +10805,7 @@ dependencies = [
 
 [[package]]
 name = "ream-collab"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -10826,7 +10828,7 @@ dependencies = [
 
 [[package]]
 name = "ream-creators"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "ream-i18n",
@@ -10839,7 +10841,7 @@ dependencies = [
 
 [[package]]
 name = "ream-i18n"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
@@ -10848,7 +10850,7 @@ dependencies = [
 
 [[package]]
 name = "ream-language"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "futures-channel",
@@ -10870,7 +10872,7 @@ dependencies = [
 
 [[package]]
 name = "ream-node"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -10884,7 +10886,7 @@ dependencies = [
 
 [[package]]
 name = "ream-project"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "ignore",
  "ream-i18n",
@@ -10898,7 +10900,7 @@ dependencies = [
 
 [[package]]
 name = "ream-toolchain"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -10923,7 +10925,7 @@ dependencies = [
 
 [[package]]
 name = "ream-typeset"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "flate2",

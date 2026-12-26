@@ -85,6 +85,9 @@ pub struct Dropped(pub Vec<PathBuf>);
 /// line, which the workspace opens.
 pub struct Followed(pub String);
 
+/// Text was clicked to see it in the preview: its offset, and its line from 1.
+pub struct Located(pub usize, pub usize);
+
 /// A picture came from the clipboard.
 pub struct PastedPicture(pub Image);
 
@@ -166,6 +169,7 @@ impl EventEmitter<Changed> for SharedEditor {}
 impl EventEmitter<Pointed> for SharedEditor {}
 impl EventEmitter<Dropped> for SharedEditor {}
 impl EventEmitter<Followed> for SharedEditor {}
+impl EventEmitter<Located> for SharedEditor {}
 impl EventEmitter<PastedPicture> for SharedEditor {}
 
 impl SharedEditor {
@@ -248,6 +252,14 @@ impl SharedEditor {
         self.doc.text()
     }
 
+    /// The offset under the mouse, and its line from 1.
+    fn place_at(&self, place: Point<Pixels>, cx: &App) -> (usize, usize) {
+        let state = self.state.read(cx);
+        let (offset, _) = state.index_for_mouse_position(place);
+        let line = state.text().offset_to_position(offset).line as usize + 1;
+        (offset, line)
+    }
+
     /// The line under the mouse if it includes a file.
     fn link_at(&self, place: Point<Pixels>, cx: &App) -> Option<String> {
         let (offset, _) = self.state.read(cx).index_for_mouse_position(place);
@@ -270,6 +282,16 @@ impl SharedEditor {
     #[cfg(test)]
     pub fn bounds(&self, cx: &App) -> Bounds<Pixels> {
         self.state.read(cx).input_bounds()
+    }
+
+    /// Where a line is on the screen, counted from 1.
+    #[cfg(test)]
+    pub fn position_of_line(&self, line: usize, cx: &App) -> Point<Pixels> {
+        let bounds = self.bounds(cx);
+        let below = (0..f32::from(bounds.size.height) as usize)
+            .map(|y| bounds.origin + gpui_kit::point(bounds.size.width / 2., px(y as f32)));
+        let mut on_line = below.filter(|it| self.place_at(*it, cx).1 == line);
+        on_line.nth(3).expect("the line is on the screen")
     }
 
     #[cfg(test)]
@@ -1150,13 +1172,20 @@ impl Render for SharedEditor {
                 if event.button == MouseButton::Right {
                     this.prepare_menu(event.position, cx);
                 }
-                if event.button == MouseButton::Left
-                    && event.modifiers.secondary(cx)
-                    && let Some(line) = this.link_at(event.position, cx)
-                {
-                    cx.stop_propagation();
-                    this.on_link = false;
-                    cx.emit(Followed(line));
+                if event.button == MouseButton::Left && event.modifiers.secondary(cx) {
+                    if let Some(line) = this.link_at(event.position, cx) {
+                        cx.stop_propagation();
+                        this.on_link = false;
+                        cx.emit(Followed(line));
+                    } else if event.click_count == 1
+                        // With these, a click adds carets or selects.
+                        && !event.modifiers.alt
+                        && !event.modifiers.shift
+                    {
+                        // The editor still puts the caret there.
+                        let (offset, line) = this.place_at(event.position, cx);
+                        cx.emit(Located(offset, line));
+                    }
                 }
             }))
             .on_drag_move(

@@ -501,6 +501,7 @@ fn open(
             focus: cx.focus_handle(),
         });
         window.focus(&view.read(cx).focus.clone(), cx);
+        crate::settings::color_title_bar(window, cx);
         view
     });
     let placed = display.is_some() && role == Role::Slides && placement == Placement::FullScreen;

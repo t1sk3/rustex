@@ -4019,6 +4019,16 @@ msgid "With {names}"
 msgstr ""
 
 #: crates/app/src/workspace/sharing.rs
+#, ream-format
+msgid "{name} is here"
+msgstr ""
+
+#: crates/app/src/workspace/sharing.rs
+#, ream-format
+msgid "{name} is in {file}. Click to go there."
+msgstr ""
+
+#: crates/app/src/workspace/sharing.rs
 msgid "Your name, as others see it"
 msgstr ""
 
@@ -4687,6 +4697,11 @@ msgstr ""
 
 #: crates/app/src/workspace.rs
 msgid "Built. Ream also does this by itself while you type."
+msgstr ""
+
+#: crates/app/src/workspace.rs
+#, ream-format
+msgid "Not saved: {name} was deleted. Save it to keep it."
 msgstr ""
 
 #: crates/app/src/workspace.rs

@@ -23,6 +23,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek as _, Write},
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -491,6 +492,19 @@ fn unpack(archive: &mut File, url: &str, name: &str, target: &Path) -> Result<()
     bail!("the download does not contain {name}")
 }
 
+/// A command that opens no console window on Windows. Ream has no console
+/// itself, so Windows would open one for each program it starts.
+pub fn hidden(program: impl AsRef<OsStr>) -> Command {
+    let command = Command::new(program);
+    #[cfg(windows)]
+    let command = {
+        let mut command = command;
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command
+    };
+    command
+}
+
 /// Finds an installed program by its name without an ending.
 pub fn on_path(name: &str) -> Option<PathBuf> {
     let name = format!("{name}{}", consts::EXE_SUFFIX);
@@ -508,6 +522,23 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_programs_have_no_console_window() {
+        use base64::Engine as _;
+
+        let ask = "$it = Add-Type -PassThru -Name Asked -MemberDefinition \
+            '[DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow();'; \
+            $it::GetConsoleWindow().ToInt64()";
+        let encoded: Vec<u8> = ask.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let output = hidden("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
+            .arg(base64::prelude::BASE64_STANDARD.encode(encoded))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+    }
 
     fn tar_gz(path: &str, content: &[u8]) -> Vec<u8> {
         let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(

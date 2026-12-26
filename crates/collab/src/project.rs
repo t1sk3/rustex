@@ -90,6 +90,74 @@ struct Offline {
     news: Vec<Message>,
 }
 
+/// Names of files, and whether folders are there, as a guest told the host,
+/// oldest first. The host confirms each. When it confirms an older one, the
+/// guest has gone on already, and must not go back to it.
+#[derive(Default)]
+struct Unconfirmed {
+    names: BTreeMap<FileId, Vec<String>>,
+    folders: BTreeMap<String, Vec<bool>>,
+}
+
+impl Unconfirmed {
+    fn told(&mut self, messages: &[Message]) {
+        for message in messages {
+            match message {
+                Message::Text { id, path, .. }
+                | Message::Binary {
+                    id,
+                    path,
+                    base: None,
+                    ..
+                }
+                | Message::Moved { id, path } => {
+                    self.names.entry(*id).or_default().push(path.clone());
+                }
+                Message::Folder { path, is_there } => {
+                    self.folders
+                        .entry(path.clone())
+                        .or_default()
+                        .push(*is_there);
+                }
+                Message::Removed { id } => {
+                    self.names.remove(id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether a message from the host confirms something that this guest has
+    /// changed again since.
+    fn is_outdated(&mut self, message: &Message) -> bool {
+        match message {
+            Message::Moved { id, path } => confirm(&mut self.names, id, path),
+            Message::Folder { path, is_there } => confirm(&mut self.folders, path, is_there),
+            _ => false,
+        }
+    }
+}
+
+/// Forgets what was told up to `value`, and returns whether something else
+/// was told last. A `value` that was never told comes from someone else, or
+/// is another name that the host chose instead. Which one cannot be known, so
+/// from then on the guest follows all that the host says.
+fn confirm<K: Ord, V: PartialEq>(told: &mut BTreeMap<K, Vec<V>>, key: &K, value: &V) -> bool {
+    let Some(values) = told.get_mut(key) else {
+        return false;
+    };
+    let is_last = values.last() == Some(value);
+    let Some(at) = values.iter().position(|it| it == value) else {
+        told.remove(key);
+        return false;
+    };
+    values.drain(..=at);
+    if values.is_empty() {
+        told.remove(key);
+    }
+    !is_last
+}
+
 #[derive(Clone)]
 struct Base {
     path: String,
@@ -121,6 +189,8 @@ pub struct SharedProject {
     folders: BTreeSet<String>,
     /// Deleted by others, but still on disk because that failed.
     leftovers: BTreeSet<PathBuf>,
+    /// What this guest told the host, until the host confirms it.
+    unconfirmed: Unconfirmed,
     /// Gets rid of a file that someone else deleted.
     pub discard: fn(&Path) -> io::Result<()>,
 }
@@ -315,6 +385,7 @@ impl SharedProject {
         self.is_host = true;
         self.is_viewer = false;
         self.offline = None;
+        self.unconfirmed = Unconfirmed::default();
     }
 
     /// Whether this copy is from an earlier session.
@@ -470,6 +541,7 @@ impl SharedProject {
             files: BTreeMap::new(),
             folders: BTreeSet::new(),
             leftovers: BTreeSet::new(),
+            unconfirmed: Unconfirmed::default(),
             discard: manage::move_to_trash,
         }
     }
@@ -498,7 +570,9 @@ impl SharedProject {
         files
     }
 
-    /// Folders with nothing in them that is shared.
+    /// Folders with nothing in them. One with files that are not shared, such
+    /// as hidden ones, does not count: when someone deletes or renames a
+    /// folder, those stay behind here, and it must not come back for everyone.
     fn folders_on_disk(&self) -> Vec<(String, PathBuf)> {
         let mut folders = Vec::new();
         let mut entries = scan(&self.root);
@@ -509,6 +583,7 @@ impl SharedProject {
             let is_plain = fs::symlink_metadata(&path).is_ok_and(|it| it.is_dir());
             if children.is_empty()
                 && is_plain
+                && only_clutter(&path).is_some()
                 && let Some(name) = self.name_of(&path)
             {
                 folders.push((name, path));
@@ -743,6 +818,7 @@ impl SharedProject {
         if self.is_viewer {
             news.clear();
         } else {
+            news = self.telling(news);
             news.extend(self.read_files(&BTreeSet::new())?);
         }
         self.save(false)?;
@@ -750,6 +826,9 @@ impl SharedProject {
     }
 
     fn take_new(&mut self, message: Message) -> Result<Taken> {
+        if self.unconfirmed.is_outdated(&message) {
+            return Ok(Taken::default());
+        }
         match message {
             Message::Text { id, path, snapshot } => self.take_text(id, path, snapshot),
             Message::Binary {
@@ -1044,7 +1123,7 @@ impl SharedProject {
     /// shared themselves.
     fn tidy_folders(&self, gone: &Path) {
         for folder in gone.ancestors().skip(1) {
-            if folder == self.root || self.is_in_use(folder) || fs::remove_dir(folder).is_err() {
+            if folder == self.root || self.is_in_use(folder) || remove_empty(folder).is_err() {
                 break;
             }
         }
@@ -1074,7 +1153,7 @@ impl SharedProject {
             }
         } else if self.folders.remove(&path) {
             // Only if nothing else is in it: files in it go their own way.
-            if !self.is_in_use(&place) && fs::remove_dir(&place).is_ok() {
+            if !self.is_in_use(&place) && remove_empty(&place).is_ok() {
                 self.tidy_folders(&place);
                 taken.changes.push(Change::Removed(place));
             }
@@ -1085,6 +1164,14 @@ impl SharedProject {
             taken.reply.push(message);
         }
         Ok(taken)
+    }
+
+    /// Remembers what a guest is about to tell the host.
+    fn telling(&mut self, messages: Vec<Message>) -> Vec<Message> {
+        if !self.is_host {
+            self.unconfirmed.told(&messages);
+        }
+        messages
     }
 
     /// The user renamed a file or folder, which is done on disk already.
@@ -1134,7 +1221,7 @@ impl SharedProject {
                 }
             }
         }
-        messages
+        self.telling(messages)
     }
 
     /// The user deleted a file or folder.
@@ -1148,7 +1235,7 @@ impl SharedProject {
             self.folders.remove(&path);
             messages.push(Message::Folder { path, is_there });
         }
-        messages
+        self.telling(messages)
     }
 
     /// Shared folders that are `path` or in it, to tell that they are gone.
@@ -1392,8 +1479,35 @@ impl SharedProject {
             self.files.remove(&id);
             messages.push(Message::Removed { id });
         }
-        Ok(messages)
+        Ok(self.telling(messages))
     }
+}
+
+/// What is in a folder where systems left only their own files, and nobody
+/// keeps anything. `None` if there is something else.
+fn only_clutter(folder: &Path) -> Option<Vec<PathBuf>> {
+    const CLUTTER: [&str; 4] = [".DS_Store", "Thumbs.db", "desktop.ini", ".directory"];
+    // Empty files that keep a folder in Git.
+    const KEEPERS: [&str; 2] = [".gitkeep", ".keep"];
+    let entries = fs::read_dir(folder).ok()?;
+    entries
+        .map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let is = |names: &[&str]| names.iter().any(|it| name.eq_ignore_ascii_case(it));
+            let metadata = entry.metadata().ok()?;
+            let is_clutter = is(&CLUTTER) || is(&KEEPERS) && metadata.len() == 0;
+            (is_clutter && metadata.is_file()).then(|| entry.path())
+        })
+        .collect()
+}
+
+/// Removes a folder that has nothing in it but what systems left there.
+fn remove_empty(folder: &Path) -> io::Result<()> {
+    for file in only_clutter(folder).unwrap_or_default() {
+        fs::remove_file(file)?;
+    }
+    fs::remove_dir(folder)
 }
 
 /// Empty texts are never the same: there may be many.
@@ -1829,6 +1943,157 @@ mod tests {
             ("z.tex", "a typed"),
         ];
         assert_eq!(state, files(&expected));
+    }
+
+    /// Only one guest changes things, so everyone must end with what that
+    /// guest has. Everyone compares with the disk all the time, as the app
+    /// does when files come and go, and systems leave hidden files behind.
+    #[test]
+    fn what_one_guest_does_stays_done() {
+        const NAMES: [&str; 7] = [
+            "a.tex",
+            "d/a.tex",
+            "d/b.tex",
+            "e/a.tex",
+            "d/f/c.tex",
+            "g/x.png",
+            "x.png",
+        ];
+        const FOLDERS: [&str; 6] = ["d", "e", "d/f", "g", "h", "e/i"];
+        for seed in 1..=300u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut random = |below: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 20) as usize % below
+            };
+            let mut trio = Trio::new(|folder| {
+                fs::create_dir_all(folder.join("d/f")).unwrap();
+                for name in ["a.tex", "d/a.tex", "d/b.tex", "d/f/c.tex"] {
+                    fs::write(folder.join(name), name).unwrap();
+                }
+            });
+            let mut done = Vec::new();
+            for step in 0..12 {
+                // The Finder does this in each folder it shows.
+                for who in 0..3 {
+                    for folder in FOLDERS {
+                        let folder = trio.file(who, folder);
+                        if folder.is_dir() {
+                            fs::write(folder.join(".DS_Store"), "x").unwrap();
+                        }
+                    }
+                }
+                let (name, other) = (NAMES[random(7)], NAMES[random(7)]);
+                let (folder, new) = (FOLDERS[random(6)], FOLDERS[random(6)]);
+                match random(6) {
+                    0 => {
+                        let file = trio.file(1, name);
+                        fs::create_dir_all(file.parent().unwrap()).unwrap();
+                        let start = if name.ends_with("png") { "\0" } else { "" };
+                        fs::write(&file, format!("{start}{step}")).unwrap();
+                        done.push(format!("write {name}"));
+                    }
+                    1 if trio.file(1, name).exists() && !trio.file(1, other).exists() => {
+                        let place = trio.file(1, other);
+                        if place.parent().unwrap().is_dir() {
+                            trio.rename(1, name, other);
+                            done.push(format!("rename {name} {other}"));
+                        }
+                    }
+                    2 if trio.file(1, name).exists() => {
+                        trio.delete(1, name);
+                        done.push(format!("delete {name}"));
+                    }
+                    3 if !trio.file(1, folder).exists() => {
+                        fs::create_dir_all(trio.file(1, folder)).unwrap();
+                        done.push(format!("make {folder}"));
+                    }
+                    4 if trio.file(1, folder).is_dir()
+                        && !trio.file(1, new).exists()
+                        && !new.starts_with(folder)
+                        && trio.file(1, new).parent().unwrap().is_dir() =>
+                    {
+                        trio.rename(1, folder, new);
+                        done.push(format!("rename {folder}/ {new}/"));
+                    }
+                    5 if trio.file(1, folder).is_dir() => {
+                        let place = trio.file(1, folder);
+                        fs::remove_dir_all(&place).unwrap();
+                        let news = trio.copies[1].removed(&place);
+                        trio.send(1, news);
+                        done.push(format!("delete {folder}/"));
+                    }
+                    _ => {}
+                }
+                trio.look(1);
+                let wanted = list(&trio.copies[1]);
+                for _ in 0..random(5) {
+                    let who = random(3);
+                    trio.deliver_one(who);
+                    trio.look(who);
+                    done.push(format!("deliver {who}"));
+                    let now = list(&trio.copies[1]);
+                    assert_eq!(now, wanted, "seed {seed}, on the way: {done:#?}");
+                }
+                if random(3) > 0 && step < 11 {
+                    continue;
+                }
+                while !trio.to_host.is_empty() || trio.to_guest.iter().any(|it| !it.is_empty()) {
+                    for who in 0..3 {
+                        trio.deliver_one(who);
+                        trio.look(who);
+                    }
+                }
+                for (who, copy) in trio.copies.iter().enumerate() {
+                    let found = list(copy);
+                    assert_eq!(found, wanted, "seed {seed}, person {who}: {done:#?}");
+                }
+                done.push("all the same".into());
+            }
+        }
+    }
+
+    fn list(copy: &SharedProject) -> Vec<String> {
+        let files = copy.files_on_disk().into_iter().map(|it| it.0);
+        let folders = copy.folders_on_disk().into_iter();
+        files.chain(folders.map(|it| it.0 + "/")).collect()
+    }
+
+    #[test]
+    fn folders_with_hidden_files_do_not_come_back() {
+        let mut trio = Trio::new(|folder| {
+            fs::create_dir_all(folder.join("d/f")).unwrap();
+            fs::create_dir(folder.join("g")).unwrap();
+            for name in ["d/f/a.tex", "g/b.tex", "m.tex"] {
+                fs::write(folder.join(name), name).unwrap();
+            }
+        });
+        for name in ["d/.DS_Store", "d/f/.notes", "g/.DS_Store", "g/.mine"] {
+            fs::write(trio.file(0, name), "kept").unwrap();
+        }
+        trio.rename(1, "d", "e");
+        let gone = trio.file(1, "g");
+        fs::remove_dir_all(&gone).unwrap();
+        let news = trio.copies[1].removed(&gone);
+        trio.send(1, news);
+        let state = trio.settle();
+        assert_eq!(
+            state,
+            files(&[("e/f/a.tex", "d/f/a.tex"), ("m.tex", "m.tex")])
+        );
+        // Hidden files that nobody else could see are kept, and only here.
+        assert!(trio.file(0, "d/f/.notes").exists());
+        assert!(trio.file(0, "g/.mine").exists());
+        for (who, name) in [(1, "d"), (1, "g"), (2, "d"), (2, "g")] {
+            assert!(!trio.file(who, name).exists());
+        }
+        // What systems leave behind does not keep a folder.
+        fs::write(trio.file(0, "e/f/.DS_Store"), "x").unwrap();
+        trio.rename(2, "e", "h");
+        assert_eq!(trio.settle()[0].0, "h/f/a.tex");
+        assert!(!trio.file(0, "e").exists());
     }
 
     #[test]

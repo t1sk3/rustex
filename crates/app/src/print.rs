@@ -137,7 +137,7 @@ pub fn tidy_pages(pages: &str) -> Result<String> {
 pub fn print_on_windows(pdf: &Path) -> Result<()> {
     let path = pdf.to_string_lossy().replace('\'', "''");
     let command = format!("Start-Process -FilePath '{path}' -Verb Print");
-    run(Command::new("powershell")
+    run(ream_toolchain::hidden("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(command))
     .context(tr!("No program here prints PDF files"))?;

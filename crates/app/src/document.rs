@@ -30,6 +30,8 @@ pub struct Document {
     /// What the file held when we last read or wrote it.
     saved: String,
     dirty: bool,
+    /// Someone deleted the file in Ream while this had unsaved text.
+    deleted: bool,
     backup_id: Option<u64>,
     /// The next backup, if one is due.
     backup: Option<Task<()>>,
@@ -76,6 +78,7 @@ impl Document {
             file,
             number: 1,
             saved: text,
+            deleted: false,
             dirty: false,
             backup_id: None,
             backup: None,
@@ -236,6 +239,16 @@ impl Document {
             .is_some_and(|disk| disk.is_ok_and(|disk| disk != *saved))
     }
 
+    pub fn mark_deleted(&mut self) {
+        self.deleted = true;
+    }
+
+    /// Whether saving would bring back a file that was deleted. Only the user
+    /// decides about that.
+    pub fn is_deleted(&self) -> bool {
+        self.deleted && self.path().is_some_and(|it| !it.exists())
+    }
+
     /// Whether saving would overwrite a change made by another program.
     pub fn conflicts_with_disk(&mut self, cx: &App) -> bool {
         let Some(Ok(disk)) = self.file.as_mut().map(TextFile::read) else {
@@ -252,6 +265,7 @@ impl Document {
         file.save(&text)?;
         self.saved = text;
         self.dirty = false;
+        self.deleted = false;
         self.forget_backup(cx);
         cx.notify();
         Ok(())

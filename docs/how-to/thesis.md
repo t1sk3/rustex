@@ -21,7 +21,7 @@ You get:
 
 4. Choose *Document → Page Design…*. Under *Title page*, replace *The Title of Your Thesis*, the degree, the supervisor and the university, and click *Apply*. The same window changes the margins, the font, the spacing, and what is above and below each page; see [Page design](page-design.md).
 
-The file list is on the left. Click a chapter to open it, or Ctrl+click (⌘+click on macOS) its `#include` or `\input` line in the main file: the preview still shows the whole thesis, built from the main file. Ctrl+Shift+J shows the place of the caret in it. In Typst the template tells Ream which file is the main one; in LaTeX Ream finds it from the `\input` lines. If it ever shows the wrong preview, right-click the main file and choose *Main file*.
+The file list is on the left. Click a chapter to open it, or Ctrl+click (⌘+click on macOS) its `#include` or `\input` line in the main file: the preview still shows the whole thesis, built from the main file. Ctrl+click on other text, or Ctrl+Shift+J for the place of the caret, shows it there. In Typst the template tells Ream which file is the main one; in LaTeX Ream finds it from the `\input` lines. If it ever shows the wrong preview, right-click the main file and choose *Main file*.
 
 Typst shows each change at once. LaTeX builds when you save (Ctrl+S); the build includes what you changed in other open chapters.
 

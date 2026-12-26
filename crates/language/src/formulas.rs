@@ -169,10 +169,10 @@ pub fn formula_at(text: &str, offset: usize, language: &str) -> Option<Range<usi
             &rest[..2]
         } else if bytes[at] == b'\\' {
             // Such as \$, which is no delimiter.
-            at += 2;
+            at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
             continue;
         } else {
-            at += 1;
+            at += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         };
         let closes = matches!(
@@ -256,6 +256,9 @@ mod tests {
         let latex = |text: &str| found(text, "latex");
         assert_eq!(latex("A $a^|2$ and $b$.").as_deref(), Some("$a^2$"));
         assert_eq!(latex("A $a$ and $|b$.").as_deref(), Some("$b$"));
+        // Letters of several bytes, also after a backslash.
+        assert_eq!(latex("Één \\ë idee: $a^|2$ ë").as_deref(), Some("$a^2$"));
+        assert_eq!(latex("Een ideeë| zonder formule, ë"), None);
         assert_eq!(latex("A $a$ |and $b$."), None);
         assert_eq!(latex("Costs \\$5, $x|$").as_deref(), Some("$x$"));
         assert_eq!(latex("\\[ x |= 1 \\]").as_deref(), Some("\\[ x = 1 \\]"));

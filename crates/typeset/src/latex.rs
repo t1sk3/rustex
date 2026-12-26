@@ -60,8 +60,9 @@ pub struct Builder {
     /// Folders with fonts of the project.
     fonts: Vec<PathBuf>,
     trust: Mutex<Trust>,
-    /// The trust changed, and latexmk would not build again for that.
-    trust_changed: AtomicBool,
+    /// The next build runs even if no file changed, when latexmk would do
+    /// nothing: the trust changed, or the user asked for it.
+    must_run: AtomicBool,
     /// Builds run in a sandbox of the system, where there is one.
     sandboxed: AtomicBool,
     /// For a text without a file: where it pretends to be, and the folder its
@@ -146,7 +147,7 @@ impl Builder {
             needed: Mutex::default(),
             fonts,
             trust: Mutex::default(),
-            trust_changed: AtomicBool::new(false),
+            must_run: AtomicBool::new(false),
             sandboxed: AtomicBool::new(true),
             unsaved: None,
         })
@@ -168,8 +169,13 @@ impl Builder {
     pub fn set_trust(&self, trust: Trust) {
         let old = std::mem::replace(&mut *self.trust.lock().expect("trust lock"), trust);
         if old != trust {
-            self.trust_changed.store(true, Ordering::Relaxed);
+            self.must_run();
         }
+    }
+
+    /// Makes the next build run LaTeX even if no file changed.
+    pub fn must_run(&self) {
+        self.must_run.store(true, Ordering::Relaxed);
     }
 
     /// Whether builds run in a sandbox of the system, where there is one,
@@ -333,6 +339,7 @@ impl Builder {
         if writes_anywhere && !trust.lualatex && sandbox < needed {
             return Ok(Some(not_allowed(engine)));
         }
+        let must_run = self.must_run.swap(false, Ordering::Relaxed);
         command.envs(["TMPDIR", "TMP", "TEMP"].map(|it| (it, &temporary)));
         match engine {
             Engine::Latexmk(programs) => {
@@ -363,11 +370,7 @@ impl Builder {
                     // It would repeat an error as long as the text is the same,
                     // even if the missing package has been installed, and not
                     // build again when only what is allowed changed.
-                    .args(
-                        (self.has_failed.load(Ordering::Relaxed)
-                            || self.trust_changed.swap(false, Ordering::Relaxed))
-                        .then_some("-g"),
-                    )
+                    .args((must_run || self.has_failed.load(Ordering::Relaxed)).then_some("-g"))
                     // Do not break log lines after 79 characters.
                     .env("max_print_line", "10000")
                     // TeX writes only below the folder it builds in and the
@@ -397,6 +400,10 @@ impl Builder {
             .stdout(console.try_clone()?)
             .stderr(console.try_clone()?);
         let Some(success) = run(&mut command, "LaTeX", cancel)? else {
+            // The build that replaces this one has to do it.
+            if must_run {
+                self.must_run();
+            }
             return Ok(None);
         };
         self.has_failed.store(!success, Ordering::Relaxed);
@@ -561,11 +568,11 @@ fn tex_places(programs: Option<&Path>) -> Places {
     let ask = |vars: &str| -> Vec<PathBuf> {
         let mut command = match programs {
             Some(programs) => {
-                let mut command = Command::new(programs.join("kpsewhich"));
+                let mut command = ream_toolchain::hidden(programs.join("kpsewhich"));
                 command.env("PATH", ream_toolchain::with_path(programs));
                 command
             }
-            None => Command::new("kpsewhich"),
+            None => ream_toolchain::hidden("kpsewhich"),
         };
         let output = command
             .arg(format!("-expand-var={vars}"))

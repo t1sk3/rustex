@@ -363,12 +363,15 @@ impl Drop for Agent {
             }
         }
         #[cfg(windows)]
-        process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &process.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok();
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut process::Command::new("taskkill"),
+            0x0800_0000, // no console window
+        )
+        .args(["/T", "/F", "/PID", &process.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok();
         // Gives it a moment to clean up without holding up the window.
         thread::spawn(move || {
             for _ in 0..20 {

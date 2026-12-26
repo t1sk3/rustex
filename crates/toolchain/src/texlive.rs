@@ -524,7 +524,7 @@ fn stop(child: &mut Child) {
 
 #[cfg(windows)]
 fn stop(child: &mut Child) {
-    Command::new("taskkill")
+    crate::hidden("taskkill")
         .args(["/T", "/F", "/PID", &child.id().to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())

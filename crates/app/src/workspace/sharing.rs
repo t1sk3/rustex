@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, IntoElement,
+    App, AppContext as _, ClipboardItem, Context, Div, Entity, Focusable as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -268,6 +268,7 @@ impl Workspace {
             open.document.update(cx, |document, cx| {
                 if document.is_dirty()
                     && document.path().is_some()
+                    && !document.is_deleted()
                     && !document.conflicts_with_disk(cx)
                 {
                     // Otherwise it stays marked as unsaved.
@@ -472,6 +473,60 @@ impl Workspace {
         });
     }
 
+    /// A circle for each of the others, in the colour of their caret: it
+    /// tells which file they are in, and goes there.
+    pub(super) fn render_faces(&self, cx: &mut Context<Self>) -> Option<Div> {
+        // More would leave no room for the rest of the status bar.
+        const MOST: usize = 8;
+        let open = self.sharing.session.as_ref()?;
+        let session = open.session.read(cx);
+        if !matches!(session.stage(), Stage::Live) {
+            return None;
+        }
+        let me = session.me();
+        let mut others = session.people().iter().filter(|it| it.id != me).peekable();
+        others.peek()?;
+        let faces: Vec<_> = others
+            .by_ref()
+            .take(MOST)
+            .map(|person| {
+                let id = person.id;
+                let about = whereabouts(person, session);
+                let circle = div()
+                    .size(px(18.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(color_of(id))
+                    .text_color(gpui_kit::white())
+                    .text_xs()
+                    .child(initial(&person.name));
+                Button::new(("face", id))
+                    .ghost()
+                    .xsmall()
+                    .flex_none()
+                    .px_0p5()
+                    .rounded_full()
+                    .child(circle)
+                    .tooltip(about)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go_to_person(id, window, cx);
+                    }))
+            })
+            .collect();
+        let more = others.count();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .children(faces)
+                .when(more > 0, |row| row.child(format!("+{more}"))),
+        )
+    }
+
     /// Who is here, in the status bar. Someone who waits stands out.
     pub(super) fn render_people(&self, cx: &mut Context<Self>) -> Option<Button> {
         let Some(open) = &self.sharing.session else {
@@ -507,6 +562,29 @@ impl Workspace {
         };
         Some(button.on_click(cx.listener(|this, _, window, cx| this.open_sharing(window, cx))))
     }
+}
+
+/// Says which file someone is in, as a path in the project.
+pub(super) fn whereabouts(person: &Person, session: &Session) -> SharedString {
+    let name = person.name.as_str();
+    let Some((path, _)) = session.file_of(person.id) else {
+        // They look at something else, or follow someone.
+        return tr!("{name} is here", name = name).into();
+    };
+    let inside = session.root().and_then(|it| path.strip_prefix(it).ok());
+    let file = inside.unwrap_or(&path).display();
+    tr!(
+        "{name} is in {file}. Click to go there.",
+        name = name,
+        file = file
+    )
+    .into()
+}
+
+/// The first letter of a name, for a small circle.
+fn initial(name: &str) -> String {
+    let letter = name.chars().find(|it| it.is_alphanumeric());
+    letter.map_or_else(|| "?".into(), |it| it.to_uppercase().collect())
 }
 
 pub(super) enum Start {

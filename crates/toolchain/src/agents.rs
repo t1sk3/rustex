@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, Read as _, Seek as _},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::Duration,
 };
@@ -408,7 +408,7 @@ impl Toolbox {
         } else {
             on_path("npm")?
         };
-        let output = hidden(&program).arg("--version").output().ok()?;
+        let output = crate::hidden(&program).arg("--version").output().ok()?;
         let version = String::from_utf8(output.stdout).ok()?;
         let major = version.trim().strip_prefix('v')?.split('.').next()?;
         let is_usable = npm.is_file() && major.parse::<u32>().ok()? >= MIN_NODE;
@@ -443,18 +443,6 @@ fn unpack_agent(archive: &mut File, files: &Path, program: &Path) -> Result<()> 
     Ok(())
 }
 
-/// A command without a console window on Windows.
-fn hidden(program: &Path) -> Command {
-    let command = Command::new(program);
-    #[cfg(windows)]
-    let command = {
-        let mut command = command;
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-        command
-    };
-    command
-}
-
 /// Where uv puts an agent: its environment, the Python it may download,
 /// and the program that starts it.
 struct UvPlaces {
@@ -474,7 +462,7 @@ fn uv_command(package: &str) -> &str {
 
 fn uv_install(uv: &Path, package: &str, places: &UvPlaces, progress: &Progress) -> Result<()> {
     let mut output = tempfile::tempfile()?;
-    let mut process = hidden(uv)
+    let mut process = crate::hidden(uv)
         .args(["tool", "install", "--force", "--quiet", "--", package])
         .env("UV_TOOL_DIR", &places.tools)
         .env("UV_TOOL_BIN_DIR", &places.bin)
@@ -508,11 +496,11 @@ fn uv_install(uv: &Path, package: &str, places: &UvPlaces, progress: &Progress) 
 
 fn npm_install(node: &Node, package: &str, files: &Path, progress: &Progress) -> Result<()> {
     let mut command = if node.is_ours {
-        let mut command = hidden(&node.program);
+        let mut command = crate::hidden(&node.program);
         command.arg(&node.npm);
         command
     } else {
-        hidden(&node.npm)
+        crate::hidden(&node.npm)
     };
     if let Some(path) = node.search_path() {
         command.env("PATH", path);
